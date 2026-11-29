@@ -353,6 +353,7 @@ async function analyzeWithAI({ blob = null, mimeType = '', textNote = '' }) {
 
     openReviewModal({
       transcricao: data.transcricao || textNote || '',
+      warning: data.warning || '',
       tarefas: (data.tarefas || []).map((t) => ({
         ...t,
         origem: blob ? 'audio' : 'texto-ia',
@@ -376,6 +377,15 @@ function openReviewModal(draft) {
 function renderReviewCards() {
   const draft = uiState.reviewDraft;
   if (!draft) return;
+
+  const warningHtml = draft.warning
+    ? `<div class="review-warning" role="alert">⚠️ ${escapeHtml(draft.warning)}</div>`
+    : '';
+
+  const summaryHtml =
+    draft.tarefas.length > 1
+      ? `<div class="review-summary-pill">✨ ${draft.tarefas.length} tarefas separadas automaticamente do seu áudio</div>`
+      : '';
 
   const transcriptHtml = draft.transcricao
     ? `
@@ -463,7 +473,13 @@ function renderReviewCards() {
     })
     .join('');
 
-  els.reviewBody.innerHTML = `${transcriptHtml}${cardsHtml}`;
+  const addMoreBtn = `
+    <button type="button" class="btn-soft-lg" data-action="add-draft-task">
+      + Adicionar outra tarefa deste áudio
+    </button>
+  `;
+
+  els.reviewBody.innerHTML = `${warningHtml}${summaryHtml}${transcriptHtml}${cardsHtml}${addMoreBtn}`;
   els.btnSaveReview.textContent =
     draft.tarefas.length > 1
       ? `Salvar ${draft.tarefas.length} tarefas no calendário`
@@ -682,6 +698,24 @@ function bindEvents() {
       const idx = Number(remBtn.dataset.idx);
       uiState.reviewDraft.tarefas.splice(idx, 1);
       renderReviewCards();
+      return;
+    }
+
+    const addBtn = e.target.closest('[data-action="add-draft-task"]');
+    if (addBtn && uiState.reviewDraft) {
+      syncDraftFromDom();
+      uiState.reviewDraft.tarefas.push({
+        titulo: '',
+        descricao: '',
+        detalhes: [],
+        data: uiState.selectedDate || todayKey(),
+        horario: '',
+        importancia: 'media',
+        categoria: 'Pessoal',
+        origem: 'audio',
+      });
+      renderReviewCards();
+      els.reviewBody.scrollTop = els.reviewBody.scrollHeight;
     }
   });
 

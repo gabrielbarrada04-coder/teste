@@ -1,45 +1,55 @@
+const WEEKDAYS_PT = [
+  'Domingo',
+  'Segunda-feira',
+  'Terça-feira',
+  'Quarta-feira',
+  'Quinta-feira',
+  'Sexta-feira',
+  'Sábado',
+];
+
 const RESPONSE_SCHEMA = {
   type: 'OBJECT',
   properties: {
     transcricao: {
       type: 'STRING',
-      description: 'Transcrição fiel, limpa e pontuada de tudo que foi falado no áudio em português.',
+      description: 'Transcrição fiel, limpa e pontuada de tudo que foi falado em português.',
     },
     tarefas: {
       type: 'ARRAY',
-      description: 'Lista de tarefas ou anotações extraídas do áudio (pelo menos 1 item).',
+      description: 'Lista de TODAS as tarefas ou anotações separadas extraídas da fala.',
       items: {
         type: 'OBJECT',
         properties: {
           titulo: {
             type: 'STRING',
-            description: 'Título curto, claro e objetivo da tarefa ou anotação (máximo 70 caracteres).',
+            description: 'Título curto e claro de ação (3 a 7 palavras, ex: "Pagar conta de luz").',
           },
           descricao: {
             type: 'STRING',
-            description: 'Resumo claro e organizado da tarefa com o contexto importante falado.',
+            description: 'Resumo organizado apenas desta tarefa específica.',
           },
           detalhes: {
             type: 'ARRAY',
-            description: 'Lista de pontos específicos citados (endereços, nomes, valores, documentos, subitens).',
+            description: 'Lista de pontos práticos apenas desta tarefa (nomes, valores, endereços, itens).',
             items: { type: 'STRING' },
           },
           data: {
             type: 'STRING',
-            description: 'Data de referência no formato YYYY-MM-DD. Se não citar data, usar a data de hoje informada.',
+            description: 'Data exata desta tarefa no formato YYYY-MM-DD.',
           },
           horario: {
             type: 'STRING',
-            description: 'Horário no formato HH:MM (24h) apenas se mencionado no áudio; caso contrário string vazia "".',
+            description: 'Horário HH:MM (24h) apenas se mencionado para esta tarefa; senão "".',
           },
           importancia: {
             type: 'STRING',
             enum: ['alta', 'media', 'baixa'],
-            description: 'Nível de importância inferido pelo que foi falado e pelo tom de urgência.',
+            description: 'Nível de importância desta tarefa específica.',
           },
           categoria: {
             type: 'STRING',
-            description: 'Uma categoria curta em português (ex: Casa, Saúde, Contas, Família, Trabalho, Compras, Pessoal).',
+            description: 'Categoria curta: Casa, Saúde, Contas, Família, Compras, Trabalho, Pessoal ou Outro.',
           },
         },
         required: ['titulo', 'descricao', 'detalhes', 'data', 'horario', 'importancia', 'categoria'],
@@ -49,60 +59,168 @@ const RESPONSE_SCHEMA = {
   required: ['transcricao', 'tarefas'],
 };
 
-function buildPrompt(today, weekday, timeNow, includeJsonFormat = false) {
-  const jsonSpec = includeJsonFormat
-    ? `\n\nResponda EXCLUSIVAMENTE com um objeto JSON válido neste formato exato:
-{
-  "transcricao": "texto fiel e pontuado em português",
-  "tarefas": [
-    {
-      "titulo": "título curto (máx 70 caracteres)",
-      "descricao": "resumo claro com o contexto importante",
-      "detalhes": ["detalhe 1", "detalhe 2"],
-      "data": "YYYY-MM-DD",
-      "horario": "HH:MM ou string vazia",
-      "importancia": "alta | media | baixa",
-      "categoria": "Casa | Saúde | Contas | Família | Compras | Trabalho | Pessoal | Outro"
-    }
-  ]
-}`
-    : '';
-
-  return `Você é um assistente pessoal brasileiro muito cuidadoso, especializado em transformar falas informais (inclusive com pausas e trocas de raciocínio) em tarefas e anotações organizadas para um calendário.
-
-Contexto temporal atual do usuário:
-- Data de hoje: ${today} (${weekday})
-- Horário atual: ${timeNow}
-
-Instruções importantes:
-1. No campo "transcricao", mantenha o texto fiel, limpo e bem pontuado em português do Brasil.
-2. Extraia TODAS as tarefas, compromissos ou anotações mencionados. Se a pessoa mudar de ideia no meio da fala (ex: "na terça... não, melhor quinta"), considere a decisão FINAL. Se falar de 2 ou mais assuntos distintos, crie um item separado em "tarefas" para cada um.
-3. Converta expressões relativas de tempo usando a data de hoje (${today}, ${weekday}):
-   - "hoje" -> ${today}
-   - "amanhã", "depois de amanhã", "na sexta", "semana que vem", "dia 15", "ontem" -> calcule a data exata YYYY-MM-DD.
-   - Se nenhuma data for mencionada, use ${today}.
-4. Só preencha "horario" (HH:MM, formato 24h) se um horário específico for mencionado. Caso contrário, deixe "".
-5. Classifique "importancia" como:
-   - "alta": urgente, médico/saúde, vencimento de conta, prazo fixo crítico ou quando enfatizar que é muito importante.
-   - "media": tarefa comum importante do dia a dia.
-   - "baixa": ideia, lembrete leve, anotação sem pressa.
-6. Coloque detalhes práticos (nomes, endereços, telefones, valores, itens para levar/comprar, observações) na lista "detalhes".
-7. Escreva sempre em português do Brasil claro, simples e acolhedor.${jsonSpec}`;
+function formatDateKeyUTC(date) {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
-function normalizeTasks(parsed, fallbackDate, fallbackTranscript = '') {
-  const validDate = (d) => (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : fallbackDate);
-  const validTime = (t) => (typeof t === 'string' && /^\d{2}:\d{2}$/.test(t) ? t : '');
-  const validImportance = (imp) => (['alta', 'media', 'baixa'].includes(imp) ? imp : 'media');
+function buildCalendarLookup(todayStr) {
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const base = new Date(Date.UTC(y, (m || 1) - 1, d || 1, 12, 0, 0));
+  const lines = [];
+  for (let offset = -2; offset <= 14; offset++) {
+    const dt = new Date(base.getTime() + offset * 86400000);
+    const key = formatDateKeyUTC(dt);
+    const dow = WEEKDAYS_PT[dt.getUTCDay()];
+    let tag = '';
+    if (offset === -2) tag = ' (Anteontem)';
+    else if (offset === -1) tag = ' (Ontem)';
+    else if (offset === 0) tag = ' (HOJE)';
+    else if (offset === 1) tag = ' (Amanhã)';
+    else if (offset === 2) tag = ' (Depois de amanhã)';
+    lines.push(`- ${key} = ${dow}${tag}`);
+  }
+  return lines.join('\n');
+}
 
+function buildPrompt(today, weekday, timeNow, includeJsonFormat = false) {
+  const calendarTable = buildCalendarLookup(today);
+  const jsonExample = includeJsonFormat
+    ? `
+
+EXEMPLO DE COMO SEPARAR UM ÁUDIO COM VÁRIAS TAREFAS:
+Entrada falada: "Oi, deixa eu anotar aqui... amanhã às 9 horas preciso levar o exame de sangue no cardiologista, isso é muito importante não posso esquecer de levar a carteirinha do convênio. Ah, e na quarta-feira... não, melhor quinta, tenho que pagar a conta de água. Também quando der, sem pressa, comprar um vaso de flor pra sala."
+Saída JSON esperada:
+{
+  "transcricao": "Amanhã às 9 horas preciso levar o exame de sangue no cardiologista, é muito importante e não posso esquecer a carteirinha do convênio. Na quinta-feira tenho que pagar a conta de água. Também, sem pressa, comprar um vaso de flor para a sala.",
+  "tarefas": [
+    {
+      "titulo": "Ir ao cardiologista",
+      "descricao": "Consulta no cardiologista para levar o exame de sangue.",
+      "detalhes": ["Levar exame de sangue", "Levar carteirinha do convênio"],
+      "data": "<data de amanhã YYYY-MM-DD>",
+      "horario": "09:00",
+      "importancia": "alta",
+      "categoria": "Saúde"
+    },
+    {
+      "titulo": "Pagar conta de água",
+      "descricao": "Efetuar o pagamento da conta de água.",
+      "detalhes": [],
+      "data": "<data da próxima quinta YYYY-MM-DD>",
+      "horario": "",
+      "importancia": "media",
+      "categoria": "Contas"
+    },
+    {
+      "titulo": "Comprar vaso de flor",
+      "descricao": "Comprar um vaso de flor para a sala quando tiver tempo.",
+      "detalhes": ["Para a sala"],
+      "data": "${today}",
+      "horario": "",
+      "importancia": "baixa",
+      "categoria": "Casa"
+    }
+  ]
+}
+
+Responda EXCLUSIVAMENTE com um objeto JSON válido contendo as chaves "transcricao" e "tarefas" (sem texto antes ou depois).`
+    : '';
+
+  return `Você é um assistente pessoal brasileiro especialista em organizar áudios falados do dia a dia em tarefas limpas e separadas para um calendário.
+
+CONTEXTO TEMPORAL:
+- Hoje é: ${today} (${weekday}), horário atual: ${timeNow}
+- Tabela exata de datas (USE ESTA TABELA para nunca errar o dia da semana):
+${calendarTable}
+
+REGRAS OBRIGATÓRIAS:
+1. SEPARE CADA TAREFA: Se a pessoa mencionou 2, 3 ou mais compromissos, compras, pagamentos, ligações ou anotações diferentes — mesmo falando tudo junto num único áudio — crie UM item separado no array "tarefas" para CADA um deles! NUNCA junte assuntos diferentes na mesma tarefa.
+2. TÍTULO CURTO E COM SENTIDO: Cada "titulo" deve ser uma ação clara e curta (3 a 7 palavras, ex: "Marcar retorno no dentista", "Pagar boleto do condomínio", "Comprar remédio na farmácia"). NUNCA copie frases soltas ou o começo do áudio como título.
+3. DATAS CORRETAS POR TAREFA: Cada tarefa tem sua própria "data" (YYYY-MM-DD) baseada na tabela acima. Se a pessoa se corrigir no meio da frase ("terça... quer dizer, quinta"), use a decisão FINAL. Se uma tarefa específica não tiver data citada, use ${today}.
+4. HORÁRIO: Só preencha "horario" ("HH:MM" em 24h) se houver horário falado para aquela tarefa; caso contrário deixe "".
+5. IMPORTÂNCIA (avalie tarefa por tarefa):
+   - "alta": urgente, médico/saúde, prazo crítico, vencimento importante ou quando a pessoa enfatizar ("muito importante", "urgente", "não posso esquecer", "prioridade").
+   - "media": compromisso ou tarefa comum importante do dia a dia.
+   - "baixa": ideia, lembrete leve, "quando der", "sem pressa", anotação simples.
+6. DESCRIÇÃO E DETALHES: Coloque em "descricao" um resumo claro apenas daquela tarefa (não cole o áudio inteiro em todas as tarefas!). Coloque itens práticos (nomes, valores, endereços, documentos, lista de compras) em "detalhes".
+7. TRANSCRIÇÃO: No campo "transcricao" da raiz do JSON, coloque o texto completo, fiel e bem pontuado de todo o áudio.${jsonExample}`;
+}
+
+function stripAccents(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim();
+}
+
+function normalizeImportance(val) {
+  const clean = stripAccents(val);
+  if (clean.includes('alt') || clean.includes('urg') || clean.includes('high') || clean.includes('critic')) {
+    return 'alta';
+  }
+  if (clean.includes('baix') || clean.includes('lev') || clean.includes('low') || clean.includes('pouca')) {
+    return 'baixa';
+  }
+  return 'media';
+}
+
+function normalizeTime(val) {
+  const s = String(val || '').trim();
+  const match = s.match(/^(\d{1,2})[:hH](\d{2})?/);
+  if (!match) return '';
+  const hh = Number(match[1]);
+  const mm = Number(match[2] || '0');
+  if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return '';
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+function normalizeDate(val, fallbackDate) {
+  const s = String(val || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const br = s.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (br) return `${br[3]}-${br[2]}-${br[1]}`;
+  return fallbackDate;
+}
+
+function extractJsonObject(rawText) {
+  const cleaned = String(rawText || '')
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('JSON inválido retornado pela IA');
+  }
+}
+
+function normalizeTasks(parsed, fallbackDate, fallbackTranscript = '', warning = '') {
   const transcricao =
     typeof parsed?.transcricao === 'string' && parsed.transcricao.trim()
       ? parsed.transcricao.trim()
       : String(fallbackTranscript || '').trim();
 
+  const candidateList = Array.isArray(parsed?.tarefas)
+    ? parsed.tarefas
+    : Array.isArray(parsed?.tasks)
+      ? parsed.tasks
+      : Array.isArray(parsed)
+        ? parsed
+        : [];
+
   const rawTasks =
-    Array.isArray(parsed?.tarefas) && parsed.tarefas.length > 0
-      ? parsed.tarefas
+    candidateList.length > 0
+      ? candidateList
       : [
           {
             titulo: transcricao ? transcricao.slice(0, 68) : 'Nova anotação por áudio',
@@ -115,19 +233,28 @@ function normalizeTasks(parsed, fallbackDate, fallbackTranscript = '') {
           },
         ];
 
-  const tarefas = rawTasks.map((t) => ({
-    titulo: String(t.titulo || 'Tarefa sem título').trim().slice(0, 120),
-    descricao: String(t.descricao || '').trim(),
-    detalhes: Array.isArray(t.detalhes)
-      ? t.detalhes.map((item) => String(item).trim()).filter(Boolean)
-      : [],
-    data: validDate(t.data),
-    horario: validTime(t.horario),
-    importancia: validImportance(t.importancia),
-    categoria: String(t.categoria || 'Pessoal').trim().slice(0, 30),
-  }));
+  const tarefas = rawTasks.map((t) => {
+    const rawDetails = t.detalhes ?? t.details ?? [];
+    const detalhes = Array.isArray(rawDetails)
+      ? rawDetails.map((item) => String(item).trim()).filter(Boolean)
+      : typeof rawDetails === 'string' && rawDetails.trim()
+        ? rawDetails.split('\n').map((s) => s.trim()).filter(Boolean)
+        : [];
 
-  return { transcricao, tarefas };
+    return {
+      titulo: String(t.titulo || t.title || 'Tarefa sem título').trim().slice(0, 120),
+      descricao: String(t.descricao || t.description || '').trim(),
+      detalhes,
+      data: normalizeDate(t.data || t.date, fallbackDate),
+      horario: normalizeTime(t.horario || t.time),
+      importancia: normalizeImportance(t.importancia || t.priority || t.relevancia),
+      categoria: String(t.categoria || t.category || 'Pessoal').trim().slice(0, 30),
+    };
+  });
+
+  const out = { transcricao, tarefas };
+  if (warning) out.warning = warning;
+  return out;
 }
 
 function mimeToFilename(mimeType) {
@@ -146,7 +273,7 @@ function fetchWithTimeout(url, options, timeoutMs) {
   return fetch(url, { ...options, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
-// ---------- MOTOR 1 (RECOMENDADO): GROQ WHISPER TURBO + LLAMA 3.3 (~1.5 a 3s) ----------
+// ---------- MOTOR 1: GROQ WHISPER TURBO + LLAMA 3.3 (~1.5 a 3s) ----------
 
 async function transcribeWithGroq(groqKey, audioBase64, cleanMime) {
   const audioBuffer = Buffer.from(audioBase64, 'base64');
@@ -197,24 +324,25 @@ async function structureWithGroq(groqKey, transcript, safeToday, safeWeekday, sa
           },
           body: JSON.stringify({
             model,
-            temperature: 0.15,
-            max_tokens: 1500,
+            temperature: 0.1,
+            max_tokens: 2800,
             response_format: { type: 'json_object' },
             messages: [
               { role: 'system', content: systemPrompt },
               {
                 role: 'user',
-                content: `Organize em JSON a seguinte transcrição de voz:\n"""\n${transcript.slice(0, 12000)}\n"""`,
+                content: `Analise cuidadosamente a transcrição abaixo, separe TODAS as tarefas/assuntos distintos com suas datas, horários, relevâncias e títulos curtos e claros, e responda em JSON:\n"""\n${transcript.slice(0, 14000)}\n"""`,
               },
             ],
           }),
         },
-        18000
+        16000
       );
 
       if (!res.ok) {
         const errText = await res.text();
-        lastErr = new Error(`Groq LLM (${model}) HTTP ${res.status}: ${errText.slice(0, 300)}`);
+        console.error(`Groq LLM (${model}) HTTP ${res.status}:`, errText.slice(0, 300));
+        lastErr = new Error(`Groq LLM (${model}) HTTP ${res.status}`);
         continue;
       }
 
@@ -225,8 +353,10 @@ async function structureWithGroq(groqKey, transcript, safeToday, safeWeekday, sa
         continue;
       }
 
-      return { parsed: JSON.parse(content), modelUsed: model };
+      const parsed = extractJsonObject(content);
+      return { parsed, modelUsed: model };
     } catch (err) {
+      console.error(`Groq LLM (${model}) falhou:`, err?.message || err);
       lastErr = err;
     }
   }
@@ -234,42 +364,12 @@ async function structureWithGroq(groqKey, transcript, safeToday, safeWeekday, sa
   throw lastErr || new Error('Falha ao organizar texto com Groq');
 }
 
-async function analyzeWithGroq({ groqKey, audioBase64, cleanMime, textNote, safeToday, safeWeekday, safeTimeNow }) {
-  const t0 = Date.now();
-  let transcript = String(textNote || '').trim();
-
-  if (audioBase64) {
-    transcript = await transcribeWithGroq(groqKey, audioBase64, cleanMime);
-    if (!transcript) {
-      throw new Error('Não consegui identificar fala nesse áudio. Tente falar um pouco mais perto do microfone.');
-    }
-  }
-  const tTranscribe = Date.now() - t0;
-
-  try {
-    const { parsed, modelUsed } = await structureWithGroq(
-      groqKey,
-      transcript,
-      safeToday,
-      safeWeekday,
-      safeTimeNow
-    );
-    const totalMs = Date.now() - t0;
-    console.log(`Groq OK (whisper=${tTranscribe}ms, llm=${modelUsed}, total=${totalMs}ms)`);
-    return normalizeTasks(parsed, safeToday, transcript);
-  } catch (llmErr) {
-    // Resgate automático: mesmo se o LLM falhar, devolve a transcrição pronta para não perder a gravação!
-    console.error('Groq LLM falhou, usando resgate com transcrição:', llmErr?.message || llmErr);
-    return normalizeTasks({}, safeToday, transcript);
-  }
-}
-
-// ---------- MOTOR 2 (FALLBACK): GEMINI ----------
+// ---------- MOTOR 2: GEMINI (TEXTO RÁPIDO OU ÁUDIO FALLBACK) ----------
 
 function buildGenerationConfig(thinkingConfig) {
   const cfg = {
-    temperature: 0.2,
-    maxOutputTokens: 1600,
+    temperature: 0.15,
+    maxOutputTokens: 2800,
     responseMimeType: 'application/json',
     responseSchema: RESPONSE_SCHEMA,
   };
@@ -279,7 +379,16 @@ function buildGenerationConfig(thinkingConfig) {
   return cfg;
 }
 
-async function analyzeWithGemini({ apiKey, audioBase64, cleanMime, textNote, safeToday, safeWeekday, safeTimeNow }) {
+async function analyzeWithGemini({
+  apiKey,
+  audioBase64,
+  cleanMime,
+  textNote,
+  safeToday,
+  safeWeekday,
+  safeTimeNow,
+  timeoutMs = 20000,
+}) {
   const parts = [{ text: buildPrompt(safeToday, safeWeekday, safeTimeNow, false) }];
 
   if (audioBase64) {
@@ -291,7 +400,7 @@ async function analyzeWithGemini({ apiKey, audioBase64, cleanMime, textNote, saf
     });
   } else {
     parts.push({
-      text: `Texto ditado/anotado pelo usuário:\n"""\n${String(textNote).slice(0, 8000)}\n"""`,
+      text: `Analise cuidadosamente a transcrição abaixo e separe TODAS as tarefas distintas com suas datas, relevâncias e títulos claros:\n"""\n${String(textNote).slice(0, 14000)}\n"""`,
     });
   }
 
@@ -319,7 +428,7 @@ async function analyzeWithGemini({ apiKey, audioBase64, cleanMime, textNote, saf
           generationConfig: buildGenerationConfig(thinkingConfig),
         }),
       },
-      25000
+      timeoutMs
     );
 
     if (res.ok) {
@@ -330,7 +439,7 @@ async function analyzeWithGemini({ apiKey, audioBase64, cleanMime, textNote, saf
       if (!textOutput) {
         throw new Error('A IA não retornou resposta legível. Tente novamente.');
       }
-      return normalizeTasks(JSON.parse(textOutput), safeToday, textNote || '');
+      return normalizeTasks(extractJsonObject(textOutput), safeToday, textNote || '');
     }
 
     lastRes = res;
@@ -346,7 +455,65 @@ async function analyzeWithGemini({ apiKey, audioBase64, cleanMime, textNote, saf
   throw err;
 }
 
-// ---------- HANDLER PRINCIPAL ----------
+// ---------- PIPELINE COMPLETO ----------
+
+async function runGroqPipeline({ groqKey, geminiKey, audioBase64, cleanMime, textNote, safeToday, safeWeekday, safeTimeNow }) {
+  const t0 = Date.now();
+  let transcript = String(textNote || '').trim();
+
+  if (audioBase64) {
+    transcript = await transcribeWithGroq(groqKey, audioBase64, cleanMime);
+    if (!transcript) {
+      throw new Error('Não consegui identificar fala nesse áudio. Tente falar um pouco mais perto do microfone.');
+    }
+  }
+  const tTranscribe = Date.now() - t0;
+
+  // 1) Tenta organizar com Groq Llama (rápido e estruturado)
+  try {
+    const { parsed, modelUsed } = await structureWithGroq(
+      groqKey,
+      transcript,
+      safeToday,
+      safeWeekday,
+      safeTimeNow
+    );
+    const totalMs = Date.now() - t0;
+    const normalized = normalizeTasks(parsed, safeToday, transcript);
+    console.log(
+      `Groq OK (whisper=${tTranscribe}ms, llm=${modelUsed}, tarefas=${normalized.tarefas.length}, total=${totalMs}ms)`
+    );
+    return normalized;
+  } catch (groqLlmErr) {
+    console.error('Groq LLM falhou, tentando fallback Gemini só texto:', groqLlmErr?.message || groqLlmErr);
+
+    // 2) Plano B: Gemini APENAS no texto já transcrito (muito mais rápido que áudio!)
+    if (geminiKey) {
+      try {
+        return await analyzeWithGemini({
+          apiKey: geminiKey,
+          audioBase64: null,
+          cleanMime: '',
+          textNote: transcript,
+          safeToday,
+          safeWeekday,
+          safeTimeNow,
+          timeoutMs: 14000,
+        });
+      } catch (gemErr) {
+        console.error('Fallback Gemini texto também falhou:', gemErr?.message || gemErr);
+      }
+    }
+
+    // 3) Resgate: devolve transcrição intacta com aviso transparente
+    return normalizeTasks(
+      {},
+      safeToday,
+      transcript,
+      'A transcrição do áudio funcionou, mas a organização automática falhou neste instante. Você pode ajustar os campos abaixo ou adicionar outras tarefas.'
+    );
+  }
+}
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') {
@@ -385,8 +552,9 @@ export default async function handler(req, res) {
 
     if (groqKey) {
       try {
-        const result = await analyzeWithGroq({
+        const result = await runGroqPipeline({
           groqKey,
+          geminiKey,
           audioBase64,
           cleanMime,
           textNote,
@@ -398,7 +566,6 @@ export default async function handler(req, res) {
         return;
       } catch (groqErr) {
         console.error('Erro no Groq:', groqErr?.message || groqErr);
-        // Se também houver Gemini configurado, tenta como plano B rápido
         if (!geminiKey) {
           const isAuth = groqErr?.status === 401 || groqErr?.status === 403;
           const isRate = groqErr?.status === 429;
@@ -422,6 +589,7 @@ export default async function handler(req, res) {
       safeToday,
       safeWeekday,
       safeTimeNow,
+      timeoutMs: 25000,
     });
     res.status(200).json(result);
   } catch (err) {
@@ -429,7 +597,7 @@ export default async function handler(req, res) {
     console.error('Erro em /api/analyze-audio:', err?.message || err);
     res.status(isAbort ? 504 : 502).json({
       error: isAbort
-        ? 'A IA demorou demais para responder (pico de uso). Configure a chave gratuita do Groq (GROQ_API_KEY) para respostas em ~2 segundos.'
+        ? 'A IA demorou demais para responder. Tente novamente em alguns segundos.'
         : err?.message || 'Não foi possível analisar o áudio agora.',
     });
   }
