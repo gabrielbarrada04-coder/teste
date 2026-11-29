@@ -17,10 +17,14 @@ export default function handler(req, res) {
     firebase.apiKey && firebase.authDomain && firebase.projectId && firebase.appId
   );
 
+  const rawModel = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
+  const aiModel = rawModel.replace(/^models\//i, '') || 'gemini-3.8-flash';
+
   res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({
     firebaseConfigured,
     firebase: firebaseConfigured ? firebase : null,
     aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    aiModel,
   });
 }
