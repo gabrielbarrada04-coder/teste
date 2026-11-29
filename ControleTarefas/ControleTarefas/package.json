@@ -1,0 +1,7 @@
+{
+  "name": "controle-tarefas-voz",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Controle de tarefas por voz com IA (Gemini) e calendário diário, semanal e mensal."
+}

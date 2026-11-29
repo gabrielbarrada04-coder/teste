@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1F6E5C" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Agenda Voz" />
+  <title>Minha Agenda por Voz</title>
+
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Tela de login simples quando Firebase está ativo -->
+  <section id="auth-gate" class="auth-gate" hidden>
+    <div class="auth-card">
+      <img src="/icons/icon.svg" alt="Ícone Agenda Voz" class="auth-logo" />
+      <h1>Minha Agenda por Voz</h1>
+      <p>
+        Fale suas tarefas em áudio e acompanhe tudo em um calendário simples —
+        sincronizado entre o seu celular e o computador.
+      </p>
+      <button type="button" id="google-login-btn" class="btn-google">
+        <span class="google-g">G</span>
+        <span>Entrar com conta Google</span>
+      </button>
+      <p class="auth-hint">Você entra uma única vez e fica conectado neste aparelho.</p>
+    </div>
+  </section>
+
+  <!-- Aplicativo principal -->
+  <div id="app-shell" class="app-shell">
+    <header class="top-header">
+      <div class="header-inner">
+        <div class="brand">
+          <img src="/icons/icon.svg" alt="" class="brand-icon" />
+          <div>
+            <h1 class="brand-title">Agenda Voz</h1>
+            <p class="brand-sub">Suas tarefas e anotações</p>
+          </div>
+        </div>
+        <div id="account-area" class="account-area"></div>
+      </div>
+    </header>
+
+    <div id="mode-banner" class="mode-banner" hidden></div>
+
+    <main class="main-container">
+      <!-- Seletor de visão -->
+      <nav class="view-tabs" role="tablist" aria-label="Modo de visualização">
+        <button type="button" class="tab-btn active" role="tab" data-view-tab="day">Dia</button>
+        <button type="button" class="tab-btn" role="tab" data-view-tab="week">Semana</button>
+        <button type="button" class="tab-btn" role="tab" data-view-tab="month">Mês</button>
+        <button type="button" class="tab-btn" role="tab" data-view-tab="search">Buscar</button>
+      </nav>
+
+      <!-- Navegação de data -->
+      <div id="period-bar" class="period-bar">
+        <button type="button" id="btn-prev" class="nav-arrow" aria-label="Período anterior">‹</button>
+        <div class="period-center">
+          <span id="period-title" class="period-title">Hoje</span>
+          <button type="button" id="btn-today" class="btn-today" hidden>Voltar para Hoje</button>
+        </div>
+        <button type="button" id="btn-next" class="nav-arrow" aria-label="Próximo período">›</button>
+      </div>
+
+      <!-- Conteúdo dinâmico do calendário -->
+      <section id="view-content" class="view-content" aria-live="polite"></section>
+    </main>
+
+    <!-- Barra inferior fixa de captura rápida -->
+    <div class="bottom-dock">
+      <div class="dock-inner">
+        <button type="button" id="btn-manual" class="btn-dock-secondary" title="Escrever anotação manual">
+          <span class="dock-ico">✍️</span>
+          <span>Digitar</span>
+        </button>
+
+        <button type="button" id="btn-record" class="btn-record-main">
+          <span class="mic-circle">🎙️</span>
+          <span>Gravar Áudio</span>
+        </button>
+
+        <button type="button" id="btn-upload-audio" class="btn-dock-secondary" title="Enviar áudio já gravado">
+          <span class="dock-ico">📎</span>
+          <span>Áudio</span>
+        </button>
+        <input id="audio-file-input" type="file" accept="audio/*" hidden />
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Gravando áudio contínuo -->
+  <div id="record-modal" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="modal-sheet record-sheet">
+      <div class="rec-badge">● Gravando áudio</div>
+      <div id="record-timer" class="record-timer">00:00</div>
+
+      <div id="record-visualizer" class="record-visualizer" aria-hidden="true">
+        <span class="viz-bar"></span>
+        <span class="viz-bar"></span>
+        <span class="viz-bar"></span>
+        <span class="viz-bar"></span>
+        <span class="viz-bar"></span>
+      </div>
+
+      <p class="record-tip">
+        Fale no seu ritmo, com as pausas que precisar. A gravação só para quando você tocar no botão abaixo.
+      </p>
+
+      <div class="record-actions">
+        <button type="button" id="btn-stop-record" class="btn-primary-xl">
+          Parar e Organizar com IA
+        </button>
+        <button type="button" id="btn-cancel-record" class="btn-ghost-lg">
+          Cancelar gravação
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Analisando com IA -->
+  <div id="analyzing-modal" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="modal-sheet analyzing-sheet">
+      <div class="spinner" aria-hidden="true"></div>
+      <h2>Organizando para você...</h2>
+      <p id="analyzing-message">Ouvindo seu áudio e separando as informações principais.</p>
+    </div>
+  </div>
+
+  <!-- Modal: Revisão Rápida da IA -->
+  <div id="review-modal" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-large">
+      <header class="modal-header">
+        <div>
+          <h2>Confira antes de salvar</h2>
+          <p class="modal-sub">Ajuste qualquer detalhe se precisar e toque em salvar.</p>
+        </div>
+        <button type="button" id="btn-close-review" class="btn-modal-close" aria-label="Fechar">✕</button>
+      </header>
+
+      <div id="review-body" class="modal-scroll-body"></div>
+
+      <footer class="modal-footer">
+        <button type="button" id="btn-save-review" class="btn-primary-xl">Salvar no calendário</button>
+      </footer>
+    </div>
+  </div>
+
+  <!-- Modal: Nova anotação / Editar tarefa -->
+  <div id="task-modal" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-large">
+      <header class="modal-header">
+        <h2 id="task-modal-title">Nova Anotação</h2>
+        <button type="button" id="btn-close-task" class="btn-modal-close" aria-label="Fechar">✕</button>
+      </header>
+
+      <form id="task-form" class="modal-scroll-body">
+        <label class="field">
+          <span>O que precisa fazer ou anotar?</span>
+          <input type="text" name="titulo" placeholder="Ex: Marcar consulta no dentista" required />
+        </label>
+
+        <div class="field-row-2">
+          <label class="field">
+            <span>Data</span>
+            <input type="date" name="data" required />
+          </label>
+          <label class="field">
+            <span>Horário (opcional)</span>
+            <input type="time" name="horario" />
+          </label>
+        </div>
+
+        <div class="field">
+          <span>Importância</span>
+          <input type="hidden" name="importancia" value="media" />
+          <div class="imp-picker">
+            <button type="button" class="imp-option imp-alta" data-modal-imp="alta">🔴 Alta</button>
+            <button type="button" class="imp-option imp-media selected" data-modal-imp="media">🟡 Média</button>
+            <button type="button" class="imp-option imp-baixa" data-modal-imp="baixa">🟢 Baixa</button>
+          </div>
+        </div>
+
+        <label class="field">
+          <span>Categoria</span>
+          <select name="categoria">
+            <option value="Pessoal">Pessoal</option>
+            <option value="Casa">Casa</option>
+            <option value="Saúde">Saúde</option>
+            <option value="Contas">Contas</option>
+            <option value="Família">Família</option>
+            <option value="Compras">Compras</option>
+            <option value="Trabalho">Trabalho</option>
+            <option value="Outro">Outro</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Descrição</span>
+          <textarea name="descricao" rows="3" placeholder="Explique os detalhes com suas palavras..."></textarea>
+        </label>
+
+        <label class="field">
+          <span>Detalhes / Itens (um por linha)</span>
+          <textarea name="detalhes" rows="3" placeholder="Ex: Telefone da clínica&#10;Levar carteirinha"></textarea>
+        </label>
+
+        <div id="task-transcript-section" class="saved-transcript" hidden>
+          <span class="saved-transcript-label">🎙️ Transcrição original do áudio</span>
+          <p id="task-transcript-text"></p>
+        </div>
+
+        <div class="task-form-actions">
+          <button type="submit" class="btn-primary-xl">Salvar</button>
+          <button type="button" id="btn-ai-organize-text" class="btn-soft-lg">
+            ✨ Pedir para a IA organizar este texto
+          </button>
+          <button type="button" id="btn-delete-task" class="btn-danger-ghost" hidden>
+            🗑️ Apagar esta tarefa
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Ajuda / Configuração gratuita -->
+  <div id="help-modal" class="modal-backdrop" aria-hidden="true" role="dialog" aria-modal="true">
+    <div class="modal-sheet modal-large">
+      <header class="modal-header">
+        <h2>Configurar IA + Nuvem (R$ 0)</h2>
+        <button type="button" id="btn-close-help" class="btn-modal-close" aria-label="Fechar">✕</button>
+      </header>
+      <div class="modal-scroll-body help-content">
+        <p>Este app foi feito para rodar <strong>100% de graça</strong> usando três serviços gratuitos:</p>
+        <ol class="help-steps">
+          <li>
+            <strong>IA de Áudio (Google AI Studio — Grátis):</strong>
+            crie sua chave em <code>aistudio.google.com/apikey</code> e coloque em <code>GEMINI_API_KEY</code>.
+          </li>
+          <li>
+            <strong>Nuvem + Login Google (Firebase — Plano Spark Grátis):</strong>
+            ative Authentication (Google) e Firestore Database, cole as regras de <code>firestore.rules</code> e preencha as variáveis <code>FIREBASE_*</code>.
+          </li>
+          <li>
+            <strong>Publicar para usar no celular (Vercel — Plano Hobby Grátis):</strong>
+            suba o projeto na Vercel, adicione as variáveis de ambiente acima e abra o link no celular para adicionar à Tela Inicial.
+          </li>
+        </ol>
+        <p class="help-note">
+          O passo a passo completo e detalhado está no arquivo <strong>GUIA_CONFIGURACAO.md</strong> na pasta do projeto.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Notificação flutuante -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
