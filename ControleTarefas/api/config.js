@@ -17,14 +17,19 @@ export default function handler(req, res) {
     firebase.apiKey && firebase.authDomain && firebase.projectId && firebase.appId
   );
 
+  const hasGroq = Boolean((process.env.GROQ_API_KEY || '').trim());
+  const hasGemini = Boolean((process.env.GEMINI_API_KEY || '').trim());
   const rawModel = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
-  const aiModel = rawModel.replace(/^models\//i, '') || 'gemini-3.8-flash';
+  const aiModel = hasGroq
+    ? `${(process.env.GROQ_WHISPER_MODEL || 'whisper-large-v3-turbo').trim()} + ${(process.env.GROQ_LLM_MODEL || 'llama-3.3-70b-versatile').trim()}`
+    : rawModel.replace(/^models\//i, '') || 'gemini-3.8-flash';
 
   res.setHeader('Cache-Control', 'no-store');
   res.status(200).json({
     firebaseConfigured,
     firebase: firebaseConfigured ? firebase : null,
-    aiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    aiConfigured: hasGroq || hasGemini,
+    aiProvider: hasGroq ? 'groq' : hasGemini ? 'gemini' : 'none',
     aiModel,
   });
 }
