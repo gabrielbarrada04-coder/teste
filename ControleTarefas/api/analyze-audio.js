@@ -188,6 +188,7 @@ function normalizeDate(val, fallbackDate) {
 
 function extractJsonObject(rawText) {
   const cleaned = String(rawText || '')
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
@@ -306,58 +307,142 @@ async function transcribeWithGroq(groqKey, audioBase64, cleanMime) {
   return String(data?.text || '').trim();
 }
 
+let cachedGroqModels = null;
+let cachedGroqModelsAt = 0;
+
+function scoreGroqChatModel(id) {
+  const s = id.toLowerCase();
+  let score = 0;
+  if (s.includes('llama-4-maverick')) score += 100;
+  else if (s.includes('llama-4-scout')) score += 95;
+  else if (s.includes('llama-4')) score += 90;
+  else if (s.includes('gpt-oss-120b')) score += 88;
+  else if (s.includes('kimi-k2')) score += 85;
+  else if (s.includes('qwen3') || s.includes('qwen-3')) score += 82;
+  else if (s.includes('llama-3.3') || s.includes('70b')) score += 80;
+  else if (s.includes('gpt-oss-20b')) score += 75;
+  else if (s.includes('qwen')) score += 70;
+  else if (s.includes('llama')) score += 60;
+  else if (s.includes('gemma')) score += 55;
+  else score += 40;
+
+  if (s.includes('instruct') || s.includes('versatile')) score += 8;
+  if (s.includes('compound')) score -= 30;
+  if (s.includes('instant') || s.includes('mini') || s.includes('8b')) score -= 5;
+  return score;
+}
+
+async function discoverGroqChatModels(groqKey) {
+  const envModel = (process.env.GROQ_LLM_MODEL || '').trim();
+  const now = Date.now();
+
+  if (!cachedGroqModels || now - cachedGroqModelsAt > 10 * 60 * 1000) {
+    try {
+      const res = await fetchWithTimeout(
+        'https://api.groq.com/openai/v1/models',
+        {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${groqKey}` },
+        },
+        8000
+      );
+      if (res.ok) {
+        const json = await res.json();
+        const nonChatRe = /whisper|guard|tts|speech|audio|orpheus|playai|embed|rerank|moderation|safeguard|batched|allam/i;
+        const activeChat = (json?.data || [])
+          .filter((m) => m && m.id && m.active !== false && !nonChatRe.test(m.id))
+          .map((m) => m.id)
+          .sort((a, b) => scoreGroqChatModel(b) - scoreGroqChatModel(a));
+
+        if (activeChat.length > 0) {
+          cachedGroqModels = activeChat;
+          cachedGroqModelsAt = now;
+          console.log('Groq active chat models:', activeChat.slice(0, 6).join(', '));
+        }
+      }
+    } catch (err) {
+      console.error('Não foi possível listar modelos do Groq:', err?.message || err);
+    }
+  }
+
+  const fallbacks = [
+    'meta-llama/llama-4-scout-17b-16e-instruct',
+    'meta-llama/llama-4-maverick-17b-128e-instruct',
+    'openai/gpt-oss-120b',
+    'openai/gpt-oss-20b',
+    'qwen/qwen3-32b',
+  ];
+
+  const list = [];
+  if (envModel) list.push(envModel);
+  if (cachedGroqModels) list.push(...cachedGroqModels);
+  list.push(...fallbacks);
+  return Array.from(new Set(list)).slice(0, 5);
+}
+
 async function structureWithGroq(groqKey, transcript, safeToday, safeWeekday, safeTimeNow) {
-  const primaryModel = (process.env.GROQ_LLM_MODEL || 'llama-3.3-70b-versatile').trim();
-  const modelsToTry = Array.from(new Set([primaryModel, 'llama-3.1-8b-instant']));
+  const modelsToTry = await discoverGroqChatModels(groqKey);
   const systemPrompt = buildPrompt(safeToday, safeWeekday, safeTimeNow, true);
 
   let lastErr = null;
   for (const model of modelsToTry) {
-    try {
-      const res = await fetchWithTimeout(
-        'https://api.groq.com/openai/v1/chat/completions',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${groqKey}`,
-            'Content-Type': 'application/json',
+    for (const useJsonMode of [true, false]) {
+      try {
+        const payload = {
+          model,
+          temperature: 0.1,
+          max_tokens: 2800,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: `Analise cuidadosamente a transcrição abaixo, separe TODAS as tarefas/assuntos distintos com suas datas, horários, relevâncias e títulos curtos e claros, e responda APENAS em JSON:\n"""\n${transcript.slice(0, 14000)}\n"""`,
+            },
+          ],
+        };
+        if (useJsonMode) {
+          payload.response_format = { type: 'json_object' };
+        }
+
+        const res = await fetchWithTimeout(
+          'https://api.groq.com/openai/v1/chat/completions',
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${groqKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
           },
-          body: JSON.stringify({
-            model,
-            temperature: 0.1,
-            max_tokens: 2800,
-            response_format: { type: 'json_object' },
-            messages: [
-              { role: 'system', content: systemPrompt },
-              {
-                role: 'user',
-                content: `Analise cuidadosamente a transcrição abaixo, separe TODAS as tarefas/assuntos distintos com suas datas, horários, relevâncias e títulos curtos e claros, e responda em JSON:\n"""\n${transcript.slice(0, 14000)}\n"""`,
-              },
-            ],
-          }),
-        },
-        16000
-      );
+          15000
+        );
 
-      if (!res.ok) {
-        const errText = await res.text();
-        console.error(`Groq LLM (${model}) HTTP ${res.status}:`, errText.slice(0, 300));
-        lastErr = new Error(`Groq LLM (${model}) HTTP ${res.status}`);
-        continue;
+        if (!res.ok) {
+          const errText = await res.text();
+          console.error(`Groq LLM (${model}, jsonMode=${useJsonMode}) HTTP ${res.status}:`, errText.slice(0, 300));
+          lastErr = new Error(`Groq LLM (${model}) HTTP ${res.status}`);
+          // Se o modelo não existe (404) ou sem acesso (403), pula direto para o próximo modelo
+          if (res.status === 404 || res.status === 403 || res.status === 429) {
+            break;
+          }
+          // Se for 400 por causa de response_format, tenta sem jsonMode na próxima volta
+          continue;
+        }
+
+        const data = await res.json();
+        const content = data?.choices?.[0]?.message?.content;
+        if (!content) {
+          lastErr = new Error(`Groq LLM (${model}) retornou vazio`);
+          continue;
+        }
+
+        const parsed = extractJsonObject(content);
+        return { parsed, modelUsed: model };
+      } catch (err) {
+        console.error(`Groq LLM (${model}) falhou:`, err?.message || err);
+        lastErr = err;
+        break;
       }
-
-      const data = await res.json();
-      const content = data?.choices?.[0]?.message?.content;
-      if (!content) {
-        lastErr = new Error(`Groq LLM (${model}) retornou vazio`);
-        continue;
-      }
-
-      const parsed = extractJsonObject(content);
-      return { parsed, modelUsed: model };
-    } catch (err) {
-      console.error(`Groq LLM (${model}) falhou:`, err?.message || err);
-      lastErr = err;
     }
   }
 
